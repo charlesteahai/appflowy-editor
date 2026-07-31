@@ -93,8 +93,19 @@ class DeltaTextInputService extends TextInputService with DeltaTextInputClient {
     AppFlowyEditorLog.input.debug(
       textEditingDeltas.map((delta) => delta.toString()).toString(),
     );
-    apply(textEditingDeltas);
+    // Queued, not fired off: apply() awaits the character shortcut events before
+    // the character lands, so an unqueued second keystroke raced the first on the
+    // same EditorState and one of them was dropped.
+    _applyQueue = _applyQueue
+        .then((_) => apply(textEditingDeltas))
+        .catchError((Object error, StackTrace stackTrace) {
+      AppFlowyEditorLog.input.debug('apply failed: $error');
+      return false;
+    });
   }
+
+  /// Serialises the async apply() calls above; see the comment there.
+  Future<bool> _applyQueue = Future<bool>.value(true);
 
   @override
   void updateCaretPosition(Size size, Matrix4 transform, Rect rect) {

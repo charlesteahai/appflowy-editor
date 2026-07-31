@@ -120,7 +120,6 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       return;
     }
 
-    final deltas = getTextEditingDeltas(currentTextEditingValue, value);
     // On mobile, the IME will send a lot of updateEditingValue events, so we
     // need to debounce it to combine them together.
     Debounce.debounce(
@@ -128,17 +127,36 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       PlatformExtension.isMobile
           ? const Duration(milliseconds: 10)
           : Duration.zero,
-      () async {
-        final oldValue = _currentTextEditingValue?.copyWith();
-        currentTextEditingValue = value;
-        final willApply = await apply(deltas);
-        if (!willApply) {
-          currentTextEditingValue = oldValue;
-          _textInputConnection?.setEditingState(oldValue!);
-        }
+      () {
+        // Queue instead of firing concurrently. apply() is async — character
+        // shortcut events are awaited before the character reaches the document —
+        // so a second keystroke arriving mid-flight used to start its own apply()
+        // against the same EditorState and one of the two was lost. Typing fast
+        // ate spaces first, since ' ' is the character with the most shortcut
+        // handlers (bulleted/numbered/quote/heading/todo) to await before it.
+        _applyQueue = _applyQueue.then((_) async {
+          final oldValue = _currentTextEditingValue?.copyWith();
+          // Diff inside the queued turn, so each batch is measured against the
+          // value the previous one actually applied.
+          final deltas = getTextEditingDeltas(currentTextEditingValue, value);
+          if (deltas.isEmpty) {
+            return;
+          }
+          currentTextEditingValue = value;
+          final willApply = await apply(deltas);
+          if (!willApply) {
+            currentTextEditingValue = oldValue;
+            _textInputConnection?.setEditingState(oldValue!);
+          }
+        }).catchError((Object error, StackTrace stackTrace) {
+          AppFlowyEditorLog.input.debug('apply failed: $error');
+        });
       },
     );
   }
+
+  /// Serialises the async apply() calls above; see the comment there.
+  Future<void> _applyQueue = Future<void>.value();
 
   @override
   void close() {
